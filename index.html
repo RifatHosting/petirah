@@ -1290,8 +1290,8 @@
     <script type="importmap">
     {
         "imports": {
-            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            "three": "https://unpkg.com/three@0.164.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.164.0/examples/jsm/"
         }
     }
     </script>
@@ -1303,39 +1303,50 @@
         import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
         import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
         import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+        import { FilmPass } from 'three/addons/postprocessing/FilmPass.js';
         
         // ============================================
         // GAME CONFIGURATION
         // ============================================
         const CONFIG = {
             player: {
-                height: 1.6,
-                walkSpeed: 4,
-                runSpeed: 7,
+                height: 1.7,
+                walkSpeed: 5.0,
+                runSpeed: 8.5,
+                crouchSpeed: 2.5,
                 stamina: {
                     max: 100,
-                    drain: 15,
-                    regen: 8
-                }
+                    drain: 18,
+                    regen: 12
+                },
+                sensitivity: 0.002
             },
             flashlight: {
                 maxBattery: 100,
-                drain: 1.5,
-                intensity: 3,
-                angle: Math.PI / 5,
-                distance: 15,
-                penumbra: 0.4
+                drain: 1.2,
+                intensity: 4,
+                angle: Math.PI / 4.5,
+                distance: 18,
+                penumbra: 0.5
             },
             ghost: {
-                chaseSpeed: 2.5,
-                wanderSpeed: 0.8,
-                detectRange: 12,
-                attackRange: 1.5,
-                teleportInterval: 15000
+                chaseSpeed: 3.2,
+                wanderSpeed: 1.0,
+                detectRange: 15,
+                attackRange: 1.8,
+                teleportInterval: 12000,
+                visibilityDecay: 0.98
+            },
+            graphics: {
+                shadows: true,
+                bloom: true,
+                filmGrain: true,
+                vignette: true,
+                quality: 'high'
             },
             audio: {
-                masterVolume: 0.7,
-                ambientVolume: 0.4
+                masterVolume: 0.8,
+                ambientVolume: 0.5
             }
         };
         
@@ -1688,28 +1699,44 @@
         }
         
         function setupPostProcessing() {
-            composer = new EffectComposer(renderer);
+            composer = new EffectComposer(renderer, {
+                stencil: false,
+                depth: false,
+                frameBufferType: THREE.UnsignedByteType
+            });
             
             const renderPass = new RenderPass(scene, camera);
             composer.addPass(renderPass);
             
-            // Bloom for candle lights
+            // Bloom for candle lights and atmosphere
             const bloomPass = new UnrealBloomPass(
                 new THREE.Vector2(window.innerWidth, window.innerHeight),
-                0.3,
-                0.4,
+                0.45,
+                0.5,
                 0.85
             );
             composer.addPass(bloomPass);
             
-            // Custom color grading shader
+            // Film grain for horror aesthetic
+            if (CONFIG.graphics.filmGrain) {
+                const filmPass = new FilmPass(
+                    0.15,   // noise intensity
+                    0.3,    // scanline intensity
+                    648,    // scanline count
+                    false   // grayscale
+                );
+                composer.addPass(filmPass);
+            }
+            
+            // Custom color grading shader with enhanced horror effects
             const colorGradingShader = {
                 uniforms: {
                     tDiffuse: { value: null },
-                    contrast: { value: 1.1 },
-                    saturation: { value: 0.8 },
-                    brightness: { value: 0.0 },
-                    vignetteAmount: { value: 0.4 }
+                    contrast: { value: 1.2 },
+                    saturation: { value: 0.7 },
+                    brightness: { value: -0.05 },
+                    vignetteAmount: { value: 0.5 },
+                    time: { value: 0 }
                 },
                 vertexShader: `
                     varying vec2 vUv;
@@ -1724,10 +1751,19 @@
                     uniform float saturation;
                     uniform float brightness;
                     uniform float vignetteAmount;
+                    uniform float time;
                     varying vec2 vUv;
+                    
+                    float random(vec2 st) {
+                        return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
+                    }
                     
                     void main() {
                         vec4 color = texture2D(tDiffuse, vUv);
+                        
+                        // Add subtle noise
+                        float noise = random(vUv + floor(time * 60.0) / 100.0) * 0.03;
+                        color.rgb += noise;
                         
                         // Contrast
                         color.rgb = (color.rgb - 0.5) * contrast + 0.5;
@@ -1739,15 +1775,22 @@
                         // Brightness
                         color.rgb += brightness;
                         
-                        // Vignette
+                        // Vignette with organic shape
                         vec2 center = vUv - 0.5;
                         float dist = length(center);
-                        float vignette = 1.0 - dist * vignetteAmount * 2.0;
-                        color.rgb *= vignette;
+                        float angle = atan(center.y, center.x);
+                        float vignetteShape = 1.0 - dist * vignetteAmount * (1.8 + 0.3 * sin(angle * 3.0));
+                        color.rgb *= vignetteShape;
                         
-                        // Slight sepia/cold tint
-                        color.r *= 0.95;
-                        color.b *= 1.05;
+                        // Cold/sepia tint for horror atmosphere
+                        color.r *= 0.92;
+                        color.g *= 0.95;
+                        color.b *= 1.08;
+                        
+                        // Subtle chromatic aberration at edges
+                        float edgeDist = smoothstep(0.0, 0.5, dist);
+                        color.r += edgeDist * 0.02;
+                        color.b -= edgeDist * 0.02;
                         
                         gl_FragColor = color;
                     }
@@ -1756,24 +1799,26 @@
             
             const colorGradingPass = new ShaderPass(colorGradingShader);
             composer.addPass(colorGradingPass);
+            window.colorGradingUniforms = colorGradingShader.uniforms;
         }
         
         function setupLighting() {
-            // Very dim ambient
-            const ambient = new THREE.AmbientLight(0x0a0508, 0.05);
+            // Very dim ambient with slight cold tint
+            const ambient = new THREE.AmbientLight(0x0a0810, 0.08);
             scene.add(ambient);
             
-            // Flashlight
+            // Flashlight with improved shadows
             flashlight = new THREE.SpotLight(0xffffee, 0, CONFIG.flashlight.distance, CONFIG.flashlight.angle, CONFIG.flashlight.penumbra, 1);
             flashlight.castShadow = true;
-            flashlight.shadow.mapSize.width = 1024;
-            flashlight.shadow.mapSize.height = 1024;
-            flashlight.shadow.camera.near = 0.1;
+            flashlight.shadow.mapSize.width = 2048;
+            flashlight.shadow.mapSize.height = 2048;
+            flashlight.shadow.camera.near = 0.5;
             flashlight.shadow.camera.far = CONFIG.flashlight.distance;
-            flashlight.shadow.bias = -0.001;
+            flashlight.shadow.bias = -0.0005;
+            flashlight.shadow.normalBias = 0.02;
             
             camera.add(flashlight);
-            flashlight.position.set(0.2, -0.1, 0);
+            flashlight.position.set(0.3, -0.15, 0);
             
             const flashlightTarget = new THREE.Object3D();
             flashlightTarget.position.set(0, 0, -1);
@@ -2439,25 +2484,35 @@
             const ghostPos = ghost.position.clone();
             const distance = playerPos.distanceTo(ghostPos);
             
-            // Floating animation
-            ghost.position.y = Math.sin(time * 2) * 0.05;
-            ghost.rotation.y = Math.sin(time * 0.5) * 0.2;
+            // Smooth floating animation with multiple frequencies
+            ghost.position.y = Math.sin(time * 1.5) * 0.08 + Math.sin(time * 3.2) * 0.03;
+            ghost.rotation.y = Math.sin(time * 0.4) * 0.15;
+            ghost.rotation.z = Math.sin(time * 0.7) * 0.05;
+            ghost.rotation.x = Math.sin(time * 0.5) * 0.03;
+            
+            // Subtle scale pulsing
+            const scale = 1 + Math.sin(time * 2) * 0.02;
+            ghost.scale.set(scale, scale, scale);
             
             // State machine
             if (distance < CONFIG.ghost.detectRange) {
-                // Chase mode
+                // Chase mode - more aggressive and scary
                 ghost.visible = true;
-                ghost.userData.light.intensity = 0.8;
+                ghost.userData.light.intensity = THREE.MathUtils.lerp(ghost.userData.light.intensity, 1.0, delta * 2);
                 
+                // Smoother chase movement with prediction
                 const dir = new THREE.Vector3().subVectors(playerPos, ghostPos).normalize();
-                ghost.position.x += dir.x * CONFIG.ghost.chaseSpeed * delta;
-                ghost.position.z += dir.z * CONFIG.ghost.chaseSpeed * delta;
+                const chaseSpeed = CONFIG.ghost.chaseSpeed * (1 + Math.sin(time * 4) * 0.1); // Slight speed variation
+                ghost.position.x += dir.x * chaseSpeed * delta;
+                ghost.position.z += dir.z * chaseSpeed * delta;
                 
-                ghost.lookAt(playerPos.x, ghost.position.y, playerPos.z);
+                // Smooth look at player
+                const targetLook = new THREE.Vector3(playerPos.x, ghost.position.y + 0.5, playerPos.z);
+                ghost.lookAt(targetLook);
                 
-                // Play ghost sound
-                if (time - ghost.userData.lastUpdate > 4) {
-                    playSound('ghost', 0.3);
+                // Play ghost sound more frequently when close
+                if (time - ghost.userData.lastUpdate > 3 && distance < 8) {
+                    playSound('ghost', 0.35);
                     ghost.userData.lastUpdate = time;
                 }
                 
@@ -2466,19 +2521,20 @@
                     triggerJumpscare();
                 }
             } else {
-                // Wander mode
-                ghost.userData.light.intensity = 0.2;
+                // Wander mode - more mysterious
+                ghost.userData.light.intensity = THREE.MathUtils.lerp(ghost.userData.light.intensity, 0.15, delta);
                 
-                // Random teleport
-                if (Math.random() < 0.002) {
+                // Random teleport with better positioning
+                if (Math.random() < 0.0015) {
                     const angle = Math.random() * Math.PI * 2;
-                    const dist = 8 + Math.random() * 8;
+                    const dist = 10 + Math.random() * 10;
                     ghost.position.x = playerPos.x + Math.cos(angle) * dist;
                     ghost.position.z = playerPos.z + Math.sin(angle) * dist;
                     
-                    // Keep in bounds
-                    ghost.position.x = Math.max(1, Math.min(16, ghost.position.x));
-                    ghost.position.z = Math.max(1, Math.min(15, ghost.position.z));
+                    // Keep in bounds with padding
+                    ghost.position.x = THREE.MathUtils.clamp(ghost.position.x, 2, 15);
+                    ghost.position.z = THREE.MathUtils.clamp(ghost.position.z, 2, 14);
+                    ghost.position.y = 0;
                 }
             }
         }
@@ -2960,9 +3016,9 @@
         function updatePlayer(delta) {
             if (currentState !== GameState.PLAYING) return;
             
-            // Movement
-            velocity.x -= velocity.x * 10.0 * delta;
-            velocity.z -= velocity.z * 10.0 * delta;
+            // Smooth movement with better physics
+            velocity.x -= velocity.x * 12.0 * delta;
+            velocity.z -= velocity.z * 12.0 * delta;
             
             direction.z = Number(movement.forward) - Number(movement.backward);
             direction.x = Number(movement.right) - Number(movement.left);
@@ -2972,16 +3028,20 @@
             const speed = canRun ? CONFIG.player.runSpeed : CONFIG.player.walkSpeed;
             
             if (movement.forward || movement.backward) {
-                velocity.z -= direction.z * speed * delta;
+                velocity.z -= direction.z * speed * delta * 60;
             }
             if (movement.left || movement.right) {
-                velocity.x -= direction.x * speed * delta;
+                velocity.x -= direction.x * speed * delta * 60;
             }
             
-            controls.moveRight(-velocity.x * delta * 50);
-            controls.moveForward(-velocity.z * delta * 50);
+            controls.moveRight(-velocity.x * delta);
+            controls.moveForward(-velocity.z * delta);
             
-            // Stamina
+            // Keep player in bounds
+            camera.position.x = THREE.MathUtils.clamp(camera.position.x, 1, 16);
+            camera.position.z = THREE.MathUtils.clamp(camera.position.z, 1, 15);
+            
+            // Stamina with smoother regeneration
             if (canRun && (movement.forward || movement.backward || movement.left || movement.right)) {
                 playerData.stamina = Math.max(0, playerData.stamina - CONFIG.player.stamina.drain * delta);
             } else {
@@ -2989,22 +3049,30 @@
             }
             document.getElementById('stamina-fill').style.width = playerData.stamina + '%';
             
-            // Battery
+            // Battery drain with visual feedback
             if (flashlight.intensity > 0) {
                 playerData.battery = Math.max(0, playerData.battery - CONFIG.flashlight.drain * delta);
                 document.getElementById('battery-fill').style.width = playerData.battery + '%';
                 
-                if (playerData.battery <= 0) {
+                if (playerData.battery <= 0 && flashlight.intensity > 0) {
                     flashlight.intensity = 0;
+                    playSound('poweroff', 0.3);
                 }
             }
             
-            // Footstep sounds
-            if ((movement.forward || movement.backward || movement.left || movement.right) && Math.random() < 0.03) {
-                playSound('footstep', 0.15);
+            // Footstep sounds with better timing
+            const isMoving = movement.forward || movement.backward || movement.left || movement.right;
+            if (isMoving) {
+                const stepInterval = canRun ? 0.35 : 0.5;
+                if (!window.lastStepTime) window.lastStepTime = 0;
+                const time = clock.getElapsedTime();
+                if (time - window.lastStepTime > stepInterval) {
+                    playSound('footstep', 0.18);
+                    window.lastStepTime = time;
+                }
             }
             
-            // Interaction check
+            // Interaction check with raycasting
             raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
             const intersects = raycaster.intersectObjects(interactableObjects, true);
             
@@ -3013,7 +3081,7 @@
                 const obj = intersects[0].object;
                 const target = obj.userData.interactable ? obj : obj.parent;
                 
-                if (target.userData.interactable) {
+                if (target && target.userData.interactable) {
                     document.getElementById('interact-item').textContent = target.userData.name || 'item';
                     prompt.classList.add('visible');
                 } else {
@@ -3028,18 +3096,33 @@
             if (!window.candles) return;
             
             window.candles.forEach(candle => {
-                // Flicker effect
-                const flicker = 0.25 + Math.sin(time * 10 + candle.index) * 0.05 + Math.random() * 0.05;
-                candle.light.intensity = flicker;
-                candle.flame.position.y = candle.baseY + Math.sin(time * 8 + candle.index) * 0.003;
+                // Complex flicker effect with multiple frequencies
+                const flicker = 0.3 + 
+                    Math.sin(time * 8 + candle.index) * 0.04 + 
+                    Math.sin(time * 15 + candle.index * 2) * 0.02 +
+                    Math.random() * 0.06;
+                candle.light.intensity = Math.max(0.15, Math.min(0.5, flicker));
+                
+                // Flame animation with subtle movement
+                candle.flame.position.y = candle.baseY + Math.sin(time * 10 + candle.index) * 0.004;
+                candle.flame.position.x = Math.sin(time * 5 + candle.index) * 0.002;
+                candle.flame.position.z = Math.cos(time * 7 + candle.index) * 0.002;
+                
+                // Subtle rotation
+                candle.flame.rotation.z = Math.sin(time * 3 + candle.index) * 0.05;
             });
         }
         
         function animate() {
             requestAnimationFrame(animate);
             
-            const delta = clock.getDelta();
+            const delta = Math.min(clock.getDelta(), 0.1); // Cap delta to prevent physics issues
             const time = clock.getElapsedTime();
+            
+            // Update color grading shader time uniform
+            if (window.colorGradingUniforms) {
+                window.colorGradingUniforms.time.value = time;
+            }
             
             if (currentState === GameState.PLAYING) {
                 updatePlayer(delta);
@@ -3048,10 +3131,10 @@
             
             updateCandles(time);
             
-            // Chromatic aberration based on sanity
+            // Chromatic aberration based on health
             const aberration = document.getElementById('chromatic-aberration');
             if (playerData.health <= 2) {
-                aberration.style.opacity = 0.3 + Math.sin(time * 3) * 0.1;
+                aberration.style.opacity = 0.25 + Math.sin(time * 2.5) * 0.1;
             } else {
                 aberration.style.opacity = 0;
             }
